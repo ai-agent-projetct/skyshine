@@ -327,7 +327,10 @@ def auth_login(body: LoginIn, request: Request, response: Response) -> dict:
     response.set_cookie(
         SESSION_COOKIE, session.token, max_age=auth.SESSION_TTL_S,
         httponly=True, samesite="strict",
-        secure=request.url.scheme == "https",
+        # Behind Vercel -> Render the forwarded scheme can arrive as http;
+        # a cloud deployment is HTTPS end to end, so never send it in clear.
+        secure=(request.url.scheme == "https"
+                or os.environ.get("SKYSHINE_CLOUD", "").lower() in ("1", "true", "yes")),
     )
     return {"user": session.user, "role": session.role, "token": session.token,
             "expires": session.expires}
