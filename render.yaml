@@ -1,13 +1,25 @@
-# Render Blueprint: free web service. The free plan has no persistent disk,
-# so shows, accounts and logs reset on every redeploy or restart.
+# Render Blueprint: the Sky Shine backend (API + WebSocket) on the free plan.
+# Data lives in TiDB (DATABASE_URL); the free plan's own disk is wiped on
+# every restart and is only a working copy. Keep this at ONE instance.
 services:
   - type: web
     name: skyshine2.0
     runtime: python
     plan: free
-    branch: render-deploy
+    branch: ithrive
     buildCommand: pip install -r requirements.txt
     startCommand: python -m skyshine serve --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/auth/status
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.7
+      - key: SKYSHINE_CLOUD
+        value: "1"
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"
+      - key: DATABASE_URL          # mysql://user:pass@host:4000/skyshine
+        sync: false
+      - key: SKYSHINE_ADMIN_USER
+        sync: false
+      - key: SKYSHINE_ADMIN_PASSWORD
+        sync: false

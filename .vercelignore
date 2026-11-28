@@ -1,0 +1,10 @@
+.venv
+tests
+docs
+tools
+shows
+logs
+assets
+*.key
+users.json
+fleet.json

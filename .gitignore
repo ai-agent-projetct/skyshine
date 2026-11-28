@@ -27,3 +27,4 @@ hardware/*/fp-info-cache
 hardware/*/*.kicad_prl
 __pycache__/
 .venv/
+public/

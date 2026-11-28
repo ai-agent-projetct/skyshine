@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import json
 import math
+import os
 import re
 import time
 from contextlib import asynccontextmanager
@@ -60,9 +61,69 @@ USERS_FILE = ROOT / "users.json"
 AUDIT_FILE = ROOT / "logs" / "audit.jsonl"
 SESSION_COOKIE = "skyshine_session"
 
+_mirror = None   # persist.Mirror when DATABASE_URL is set
+
+
+def _bootstrap_admin() -> None:
+    """Create the first admin from SKYSHINE_ADMIN_USER / _PASSWORD.
+
+    A cloud host has no shell to run `skyshine user add` on, and with no
+    accounts the server refuses every remote request. Only acts while no
+    account exists, so changing the variables later changes nothing.
+    """
+    import os
+
+    from . import auth
+
+    name = os.environ.get("SKYSHINE_ADMIN_USER", "").strip()
+    password = os.environ.get("SKYSHINE_ADMIN_PASSWORD", "")
+    if not name or not password:
+        return
+    store = _auth()
+    if not store.configured:
+        try:
+            store.add_user(name, password, "admin")
+        except auth.AuthError as exc:
+            print(f"SKYSHINE_ADMIN_USER not created: {exc}")
+            return
+        print(f"created admin {name} from SKYSHINE_ADMIN_USER")
+
+
+async def _sync_now() -> None:
+    if _mirror is None:
+        return
+    try:
+        await asyncio.to_thread(_mirror.sync)
+    except Exception as exc:     # a database hiccup must not fail the request
+        print(f"persist: sync failed: {exc}")
+
+
+async def _sweep() -> None:
+    # Catches writes made outside a request: flight logs, the ops loop.
+    while True:
+        await asyncio.sleep(5)
+        await _sync_now()
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    global _mirror
+    from . import persist
+
+    sweeper = None
+    if persist.enabled():
+        _mirror = persist.Mirror(ROOT)
+        n = await asyncio.to_thread(_mirror.restore)
+        print(f"persist: restored {n} files from the database")
+        _auth_cache.clear()     # re-read users.json as restored
+    _bootstrap_admin()
+    if _mirror is not None:
+        await _sync_now()
+        sweeper = asyncio.create_task(_sweep())
     yield
+    if sweeper is not None:
+        sweeper.cancel()
+    await _sync_now()
     # A virtual fleet owns sockets and a thread; leaving them behind would
     # hold the ports and make the next run look like a dead link.
     _stop_sitl()
@@ -187,6 +248,66 @@ def auth_status(request: Request) -> dict:
         "role": session.role if session else ("admin" if not store.configured
                                               and auth.is_local(host) else None),
     }
+
+
+@app.middleware("http")
+async def _persist_writes(request: Request, call_next):
+    """Mirror state-changing requests to the database before answering.
+
+    Waiting costs a write request one round trip, and in exchange a show the
+    user just saved survives the host restarting a second later.
+    """
+    response = await call_next(request)
+    if _mirror is not None and request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
+        await _sync_now()
+    return response
+
+
+# Single-use tickets for opening /ws from another origin. The page served by
+# a separate frontend host (Vercel) cannot send the session cookie to the
+# backend's domain, so it trades its session for a ticket over /api, which
+# the frontend host proxies, and passes that in the WebSocket URL.
+WS_TICKET_TTL_S = 60.0
+_ws_tickets: dict[str, tuple[str, float]] = {}
+
+
+@app.get("/api/auth/ws-ticket")
+def ws_ticket(request: Request) -> dict:
+    import secrets
+
+    from . import auth
+
+    store = _auth()
+    session = store.session(_token(request))
+    if session is None:
+        if store.configured:
+            raise HTTPException(401, "sign in first")
+        return {"ticket": None}
+    now = time.time()
+    for k in [k for k, (_, exp) in _ws_tickets.items() if exp < now]:
+        del _ws_tickets[k]
+    ticket = secrets.token_urlsafe(24)
+    _ws_tickets[ticket] = (session.token, now + WS_TICKET_TTL_S)
+    return {"ticket": ticket}
+
+
+def _redeem_ws_ticket(ticket: str | None) -> str | None:
+    if not ticket:
+        return None
+    rec = _ws_tickets.pop(ticket, None)
+    if rec is None or rec[1] < time.time():
+        return None
+    return rec[0]
+
+
+@app.get("/config.js")
+def config_js() -> Any:
+    """Where the page should open /ws. Same host when served from here; a
+    frontend deployed elsewhere ships its own config.js naming the backend."""
+    from fastapi.responses import Response
+
+    return Response("window.SKYSHINE_WS = null;\n", media_type="application/javascript",
+                    headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/api/auth/login")
@@ -3159,7 +3280,9 @@ async def ws(socket: WebSocket) -> None:
         await socket.close(code=4503)
         return
     if store.configured:
-        token = socket.cookies.get(SESSION_COOKIE) or socket.query_params.get("token")
+        token = (socket.cookies.get(SESSION_COOKIE)
+                 or _redeem_ws_ticket(socket.query_params.get("ticket"))
+                 or socket.query_params.get("token"))
         if store.session(token) is None:
             await socket.close(code=4401)
             return
@@ -3228,4 +3351,8 @@ def serve(host: str = "127.0.0.1", port: int = 8765, reload: bool = False) -> No
         port=port,
         reload=reload,
         log_level="info",
+        # Behind a proxy (Render, Vercel) the socket peer is the proxy; read
+        # the client and https from X-Forwarded-* instead.
+        proxy_headers=True,
+        forwarded_allow_ips=os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1"),
     )

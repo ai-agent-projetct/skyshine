@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import threading
 import time
@@ -291,14 +292,14 @@ def required_role(method: str, path: str) -> str | None:
     """
     m = method.upper()
     if path in ("/", "/simple") or path.startswith("/static") or path in (
-        "/api/auth/login", "/api/auth/status", "/favicon.ico",
+        "/api/auth/login", "/api/auth/status", "/favicon.ico", "/config.js",
     ):
         return None
     if path.startswith("/api/users") or path.startswith("/api/audit") or (
         path == "/api/ai/key" and m not in ("GET", "HEAD", "OPTIONS")
     ):
         return "admin"
-    if path in ("/api/auth/logout", "/api/auth/me"):
+    if path in ("/api/auth/logout", "/api/auth/me", "/api/auth/ws-ticket"):
         return "viewer"
     if m in ("GET", "HEAD", "OPTIONS"):
         return "viewer"
@@ -362,4 +363,9 @@ LOCAL_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 
 
 def is_local(host: str | None) -> bool:
+    # On a cloud host "local" means nothing useful, and behind a proxy a
+    # forged X-Forwarded-For could claim 127.0.0.1. SKYSHINE_CLOUD=1 turns
+    # the no-accounts bootstrap trust off entirely.
+    if os.environ.get("SKYSHINE_CLOUD", "").lower() in ("1", "true", "yes"):
+        return False
     return (host or "") in LOCAL_HOSTS

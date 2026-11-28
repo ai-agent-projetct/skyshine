@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en" data-theme="dark">
 <head>
+<script src="/config.js"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sky Shine</title>
@@ -2839,8 +2840,22 @@ function connectSocket(){
       + 'Run <code>python -m skyshine serve</code> and open the address it prints.</span>';
     return;
   }
+  // window.SKYSHINE_WS (from /config.js) names the backend when this page is
+  // served by a separate frontend host; that host cannot proxy WebSockets,
+  // so the socket goes straight to the backend with a single-use ticket.
+  const remote=window.SKYSHINE_WS;
+  if(remote){
+    fetch('/api/auth/ws-ticket',{credentials:'same-origin'})
+      .then(r=>r.ok?r.json():{ticket:null})
+      .catch(()=>({ticket:null}))
+      .then(({ticket})=>openSocket(`${remote}/ws`+(ticket?`?ticket=${encodeURIComponent(ticket)}`:'')));
+    return;
+  }
   const proto=location.protocol==='https:'?'wss':'ws';
-  const sock=new WebSocket(`${proto}://${location.host}/ws`);
+  openSocket(`${proto}://${location.host}/ws`);
+}
+function openSocket(url){
+  const sock=new WebSocket(url);
   sock.onopen=()=>{ sockBackoff=1000; };
   sock.onmessage=ev=>{
     const s=JSON.parse(ev.data);

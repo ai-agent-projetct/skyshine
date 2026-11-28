@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "true",
+  "buildCommand": "sh deploy/vercel-build.sh",
+  "outputDirectory": "public",
+  "cleanUrls": true,
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://skyshine2-0.onrender.com/api/:path*" },
+    { "source": "/static/:path*", "destination": "/:path*" },
+    { "source": "/", "destination": "/index.html" }
+  ]
+}
