@@ -4,3 +4,4 @@ fastapi>=0.110
 uvicorn[standard]>=0.27
 pymavlink>=2.4.41
 pillow>=10.0
+python-multipart>=0.0.9
